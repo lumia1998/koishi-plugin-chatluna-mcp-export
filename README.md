@@ -10,25 +10,29 @@
 2. 在这个客户端的工具名单里填写要授权的工具。已安装 ChatLuna 搜索服务时，可以用 `tool:web_search` 测试。`*` 表示开放这个客户端能通过 ChatLuna 权限检查的工具。
 3. 在外部 Agent 里添加一个 Streamable HTTP MCP 服务。地址使用 Agent 能访问的 Koishi 地址，路径默认是 `/mcp`。同一台机器可以使用 `http://127.0.0.1:5140/mcp`，局域网内其他机器要填写 Koishi 所在机器的地址。
 
-### 外部 Agent 的 MCP 配置
+### 接入 Claude Code
 
-支持 `mcpServers` JSON 格式的客户端，例如 Claude Code 的 `.mcp.json`，可以直接使用下方示例。把 `url` 换成自己的 Koishi 地址，将 `YOUR_RANDOM_TOKEN` 替换为 Koishi 中设置的同一条令牌，并保留 `Bearer ` 前缀。如果配置里已有 `mcpServers`，把 `chatluna` 条目加进去即可。
+把示例地址换成 Claude Code 能访问的 Koishi 地址，将 `YOUR_RANDOM_TOKEN` 替换为 Koishi 中设置的同一条令牌，并保留 `Bearer ` 前缀。
+
+```sh
+claude mcp add --transport http chatluna http://10.1.2.30:5140/mcp --header "Authorization: Bearer YOUR_RANDOM_TOKEN"
+```
+
+用 `claude mcp add-json chatluna` 时，传入下面这个单服务 JSON 对象。
 
 ```json
 {
-  "mcpServers": {
-    "chatluna": {
-      "type": "http",
-      "url": "http://10.1.2.30:5140/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_RANDOM_TOKEN"
-      }
-    }
+  "type": "http",
+  "url": "http://10.1.2.30:5140/mcp",
+  "headers": {
+    "Authorization": "Bearer YOUR_RANDOM_TOKEN"
   }
 }
 ```
 
-保存后刷新客户端的 MCP 连接。如果已授权网页搜索，尝试调用工具列表中显示为 `web_search` 的工具。如果返回 HTTP 401，检查两边的令牌是否一致，以及请求头值是否以 `Bearer ` 开头。
+手动编辑项目的 `.mcp.json` 时，把同一个对象放到 `mcpServers.chatluna` 下。 [Claude Code 的 MCP 配置文档](https://code.claude.com/docs/en/mcp#add-mcp-servers-from-json-configuration)
+
+在 Claude Code 中运行 `/mcp` 查看连接状态。如果返回 HTTP 401，检查两边的令牌是否一致，以及请求头值是否以 `Bearer ` 开头。
 
 ### Koishi 配置示例
 

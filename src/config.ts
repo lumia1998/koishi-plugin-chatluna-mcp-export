@@ -22,7 +22,7 @@ const binding = Schema.object({
 const clients: Schema<ClientConfig[]> = Schema.array(Schema.object({
     id: Schema.string().required().description('给这个客户端起一个唯一标识，例如 research。'),
     token: Schema.string().min(32).role('secret').required()
-        .description('这个客户端专用的访问令牌，至少 32 个字符。[生成随机字符串](https://www.jyshare.com/front-end/9111/)'),
+        .description('这个客户端专用的访问令牌，至少 32 个字符。[生成随机字符串](https://www.jyshare.com/front-end/9111/) Claude Code 的 `headers.Authorization` 填 `Bearer <令牌>`，其中 `<令牌>` 替换为这里的值。单服务 JSON 示例见插件使用说明。'),
     mode: Schema.union(['catalog', 'direct']).hidden(),
     source: Schema.union([
         Schema.const('chatluna').description('ChatLuna 主插件'),

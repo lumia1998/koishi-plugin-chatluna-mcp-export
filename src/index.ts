@@ -10,23 +10,27 @@ import type { ClientConfig, Config, ExportContext } from './types'
 export { Config } from './config'
 export const name = 'chatluna-mcp-export'
 export const inject = { required: ['chatluna', 'server'], optional: ['chatluna_agent', 'database'] }
-export const usage = `使用 Koishi 已有的 HTTP 端口，默认路径为 \`/mcp\`。
+export const usage = `### 接入 Claude Code
 
-在「客户端」里添加一项，设置至少 32 个字符的随机令牌。将下方 JSON 填入外部 Agent 的 MCP 配置。把地址换成 Agent 能访问的 Koishi 地址，并将 \`YOUR_RANDOM_TOKEN\` 替换为刚设置的令牌，保留 \`Bearer \` 前缀。
+在「客户端」里添加一项，设置至少 32 个字符的随机令牌。把示例地址换成 Claude Code 能访问的 Koishi 地址，并将 \`YOUR_RANDOM_TOKEN\` 替换为刚设置的令牌。
+
+\`\`\`sh
+claude mcp add --transport http chatluna http://10.1.2.30:5140/mcp --header "Authorization: Bearer YOUR_RANDOM_TOKEN"
+\`\`\`
+
+用 \`claude mcp add-json chatluna\` 时，传入下面这个单服务 JSON 对象。
 
 \`\`\`json
 {
-  "mcpServers": {
-    "chatluna": {
-      "type": "http",
-      "url": "http://10.1.2.30:5140/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_RANDOM_TOKEN"
-      }
-    }
+  "type": "http",
+  "url": "http://10.1.2.30:5140/mcp",
+  "headers": {
+    "Authorization": "Bearer YOUR_RANDOM_TOKEN"
   }
 }
-\`\`\``
+\`\`\`
+
+手动编辑项目的 \`.mcp.json\` 时，把同一个对象放到 \`mcpServers.chatluna\` 下。`
 
 const maxBodySize = 1024 * 1024
 
@@ -139,7 +143,7 @@ export function apply(ctx: Context, config: Config) {
             sessionIdGenerator: undefined,
             enableJsonResponse: true
         })
-        const server = new Server({ name, version: '0.1.3' },
+        const server = new Server({ name, version: '0.1.4' },
             { capabilities: { tools: {}, resources: {} } })
         const catalog = new Catalog(ctx as ExportContext, profile.client)
         const controller = new AbortController()
