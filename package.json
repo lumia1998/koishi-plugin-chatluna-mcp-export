@@ -1,0 +1,61 @@
+{
+  "name": "koishi-plugin-chatluna-mcp-export",
+  "version": "0.1.0",
+  "description": "Expose ChatLuna tools and skills over MCP",
+  "main": "lib/index.js",
+  "scripts": {
+    "test": "npm run build && node --test test/*.test.cjs",
+    "build": "tsc -p tsconfig.json",
+    "prepare": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lumia1998/koishi-plugin-chatluna-mcp-export.git"
+  },
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/lumia1998/koishi-plugin-chatluna-mcp-export/issues"
+  },
+  "homepage": "https://github.com/lumia1998/koishi-plugin-chatluna-mcp-export#readme",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "zod": "4.6.7",
+    "zod-to-json-schema": "3.25.2"
+  },
+  "devDependencies": {
+    "@langchain/core": "0.3.80",
+    "@types/node": "22.20.7",
+    "koishi": "4.18.11",
+    "typescript": "5.9.3"
+  },
+  "types": "lib/index.d.ts",
+  "engines": {
+    "node": ">=20.3"
+  },
+  "peerDependencies": {
+    "koishi": "^4.18.0",
+    "koishi-plugin-chatluna": "^1.4.5"
+  },
+  "files": [
+    "lib"
+  ],
+  "private": false,
+  "keywords": [
+    "koishi",
+    "chatluna",
+    "mcp"
+  ],
+  "koishi": {
+    "service": {
+      "required": [
+        "chatluna"
+      ],
+      "optional": [
+        "chatluna_agent",
+        "database"
+      ]
+    }
+  }
+}
