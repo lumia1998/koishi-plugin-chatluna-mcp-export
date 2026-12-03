@@ -4,7 +4,7 @@ import type { ClientConfig, Config as PluginConfig } from './types'
 const toolList = Schema.array(Schema.string()).default([])
     .description('工具名单。填写工具 ID，例如 tool:web_search、mcp:knowledge/search。* 表示按 ChatLuna 权限开放。')
 const skillList = Schema.array(Schema.string()).default([])
-    .description('允许读取的 Skill 名称。* 表示允许全部符合权限的 Skill。')
+    .description('允许读取的 Skill 名称。默认的 * 表示允许读取 data/chatluna/skills 中符合权限的 Skill。')
 const fileList = Schema.array(Schema.string()).default([])
     .description('允许读取的 Skill 附件，例如 research-guide/references/checklist.md。')
 
@@ -21,17 +21,15 @@ const binding = Schema.object({
 
 const clients: Schema<ClientConfig[]> = Schema.array(Schema.object({
     id: Schema.string().required().description('给这个客户端起一个唯一标识，例如 research。'),
-    token: Schema.string().min(32).role('secret').required().description('这个客户端专用的访问令牌，至少 32 个字符。'),
-    mode: Schema.union([
-        Schema.const('catalog').description('按需查找'),
-        Schema.const('direct').description('直接列出工具')
-    ]).default('catalog').description('工具如何出现在 MCP 客户端里。'),
+    token: Schema.string().min(32).role('secret').required()
+        .description('这个客户端专用的访问令牌，至少 32 个字符。[生成随机字符串](https://www.jyshare.com/front-end/9111/)'),
+    mode: Schema.union(['catalog', 'direct']).hidden(),
     source: Schema.union([
         Schema.const('chatluna').description('ChatLuna 主插件'),
         Schema.const('character').description('伪装插件')
     ]).default('chatluna').description('沿用哪一组 ChatLuna 权限。伪装插件需要绑定会话。'),
     tools: toolList,
-    skills: skillList,
+    skills: skillList.default(['*']),
     skillFiles: fileList,
     binding: Schema.union([
         Schema.const(null).description('不绑定账号'),

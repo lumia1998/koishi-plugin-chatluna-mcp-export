@@ -10,7 +10,23 @@ import type { ClientConfig, Config, ExportContext } from './types'
 export { Config } from './config'
 export const name = 'chatluna-mcp-export'
 export const inject = { required: ['chatluna', 'server'], optional: ['chatluna_agent', 'database'] }
-export const usage = '使用 Koishi 已有的服务器端口。填写访问令牌后，将客户端连到 Koishi 地址下的 /mcp。'
+export const usage = `使用 Koishi 已有的 HTTP 端口，默认路径为 \`/mcp\`。
+
+在「客户端」里添加一项，设置至少 32 个字符的随机令牌。将下方 JSON 填入外部 Agent 的 MCP 配置。把地址换成 Agent 能访问的 Koishi 地址，并将 \`YOUR_RANDOM_TOKEN\` 替换为刚设置的令牌，保留 \`Bearer \` 前缀。
+
+\`\`\`json
+{
+  "mcpServers": {
+    "chatluna": {
+      "type": "http",
+      "url": "http://10.1.2.30:5140/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_RANDOM_TOKEN"
+      }
+    }
+  }
+}
+\`\`\``
 
 const maxBodySize = 1024 * 1024
 
@@ -51,7 +67,7 @@ export function apply(ctx: Context, config: Config) {
             : config.toolAccess === 'all' ? ['*'] : ['tool:web_search']
         profiles.push({
             id: 'default', token: config.token, tools,
-            skills: advanced?.skills, skillFiles: advanced?.skillFiles,
+            skills: advanced?.skills ?? [], skillFiles: advanced?.skillFiles,
             binding: bot && user ? {
                 platform: 'onebot',
                 selfId: bot,
@@ -123,7 +139,7 @@ export function apply(ctx: Context, config: Config) {
             sessionIdGenerator: undefined,
             enableJsonResponse: true
         })
-        const server = new Server({ name, version: '0.1.2' },
+        const server = new Server({ name, version: '0.1.3' },
             { capabilities: { tools: {}, resources: {} } })
         const catalog = new Catalog(ctx as ExportContext, profile.client)
         const controller = new AbortController()

@@ -4,13 +4,35 @@
 
 ## 连接 MCP
 
-在运行 Node.js 20.3+ 和 Koishi 4.18+ 的应用中安装插件。Koishi 需要启用服务器服务，控制台部署通常已经启用。使用本地构建时，在 Koishi 应用目录安装生成的 `.tgz` 文件。
+在运行 Node.js 20.3+ 和 Koishi 4.18+ 的应用中，打开 Koishi 插件市场，搜索并安装 `chatluna-mcp-export`。也可以在 Koishi 应用目录运行 `npm install koishi-plugin-chatluna-mcp-export`，再到控制台启用插件。Koishi 需要启用服务器服务，控制台部署通常已经启用。
 
 1. 在插件设置的「客户端」里添加一项，填写标识和至少 32 字符的随机访问令牌。
 2. 在这个客户端的工具名单里填写要授权的工具。已安装 ChatLuna 搜索服务时，可以用 `tool:web_search` 测试。`*` 表示开放这个客户端能通过 ChatLuna 权限检查的工具。
-3. 在 MCP 客户端填入 Koishi 地址加 `/mcp`，并发送 `Authorization: Bearer <token>`。Koishi 使用 5140 端口时，地址例如 `http://127.0.0.1:5140/mcp`。从另一台机器访问时，使用那台机器能访问的 Koishi 地址。
+3. 在外部 Agent 里添加一个 Streamable HTTP MCP 服务。地址使用 Agent 能访问的 Koishi 地址，路径默认是 `/mcp`。同一台机器可以使用 `http://127.0.0.1:5140/mcp`，局域网内其他机器要填写 Koishi 所在机器的地址。
 
-生成令牌可以用以下命令。
+### 外部 Agent 的 MCP 配置
+
+支持 `mcpServers` JSON 格式的客户端，例如 Claude Code 的 `.mcp.json`，可以直接使用下方示例。把 `url` 换成自己的 Koishi 地址，将 `YOUR_RANDOM_TOKEN` 替换为 Koishi 中设置的同一条令牌，并保留 `Bearer ` 前缀。如果配置里已有 `mcpServers`，把 `chatluna` 条目加进去即可。
+
+```json
+{
+  "mcpServers": {
+    "chatluna": {
+      "type": "http",
+      "url": "http://10.1.2.30:5140/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_RANDOM_TOKEN"
+      }
+    }
+  }
+}
+```
+
+保存后刷新客户端的 MCP 连接。如果已授权网页搜索，尝试调用工具列表中显示为 `web_search` 的工具。如果返回 HTTP 401，检查两边的令牌是否一致，以及请求头值是否以 `Bearer ` 开头。
+
+### Koishi 配置示例
+
+可以在客户端配置项旁打开[随机字符串生成器](https://www.jyshare.com/front-end/9111/)，或用以下命令生成令牌。
 
 ```sh
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
@@ -37,7 +59,7 @@ MCP 工具的返回值只交给调用方，插件不会把它转发到 QQ。已�
 
 ### 旧配置
 
-已经设置的客户端仍在控制台的「客户端」里。旧版顶层令牌及其工具范围、旧版 QQ 绑定、共享工具和 Skill 名单、附件、路径和超时均按原来的配置生效，可在 `koishi.yml` 中维护。
+已经设置的客户端仍在控制台的「客户端」里。旧版顶层令牌及其工具范围、旧版 QQ 绑定、共享工具和 Skill 名单、附件、路径和超时均按原来的配置生效，可在 `koishi.yml` 中维护。升级后原先设为 `catalog` 的客户端也会直接列出授权工具。
 
 ## 会话和权限
 
@@ -45,7 +67,7 @@ MCP 工具的返回值只交给调用方，插件不会把它转发到 QQ。已�
 | --- | --- |
 | `source: chatluna`（默认） | 工具必须启用并允许主 Agent 和 ChatLuna 主插件使用。 |
 | `source: character` | 必须配置绑定。工具必须启用并允许主 Agent 和伪装插件使用，然后按绑定会话应用伪装插件的私聊或群聊开关与名单。 |
-| `tools` 和 `skills` | 每个客户端独立授权。搜索、详情、附件和调用都使用同一授权。空名单允许零项，`*` 表示允许该类所有通过 ChatLuna 权限检查的条目。 |
+| `tools` 和 `skills` | 每个客户端独立授权。工具列表、搜索、详情、附件和调用都使用同一授权。空名单允许零项，`*` 表示允许该类所有通过 ChatLuna 权限检查的条目。客户端省略 `skills` 时默认使用 `*`。 |
 | `binding` | 绑定由管理员提供。服务端从 Koishi 数据库读取对应账号，使用其实际权限等级。绑定时填写机器人、用户和私聊或群聊频道。 |
 | `allowDelegation` | 单独允许任务或触发器时启用，同时要求绑定账号和显式列出 `tool:task` 或 `tool:trigger`。它们能按 ChatLuna 的规则委托工作或触发后续操作。 |
 
@@ -68,14 +90,18 @@ binding:
 
 ## 外部 Agent 如何发现能力
 
+MCP 客户端连接后，`tools/list` 会直接列出该客户端有权使用且提供有效参数定义的工具。Agent 可按名称调用，Skill 正文和附件可通过以下入口读取。已有客户端也可以继续使用这些入口调用工具。
+
 - `chatluna_search({ query, kind, limit, offset })` 按名称和摘要检索，`kind` 可设为 `tool` 或 `skill`。没有搜索词时浏览已授权能力。继续翻页时传回 `nextOffset`。
 - `chatluna_describe({ id })` 返回工具的完整参数 schema，或 Skill 的 `SKILL.md` 和附件 URI 列表。
 - `chatluna_invoke({ id, arguments })` 执行目标工具，调用参数由返回的 schema 决定。以 Web Search 为例，它继承的是 LangChain 字符串工具，参数包在 `input` 字段中。
 - `resources/read` 或 `chatluna_read_skill_file({ uri })` 读取授权附件。`skillFiles` 按文件逐项授权，目前支持本地 Skill 中的 `references/`、`assets/` 和 `scripts/`。读取脚本会返回文件内容。
 
-`tool:<name>` 对应原生工具，`mcp:<server>/<name>` 对应上游 MCP 工具，`skill:<name>` 对应 Skill。普通工具随注册表实时更新。`direct` 模式会在 `tools/list` 中额外列出可用的具名工具。
+在目录入口里，`tool:<name>` 对应原生工具，`mcp:<server>/<name>` 对应上游 MCP 工具，`skill:<name>` 对应 Skill。普通工具随注册表实时更新。
 
-如果要保留多台上游 MCP Server 的同名工具，请把 `chatluna-agent` 的入站模式设为 `catalog`。入站 `eager` 模式下，ChatLuna 的注册表每个工具名只保存一个实现，导出插件只能看到其中仍在注册的实例。远端 Skill 支持读取已扫描的说明，附件需要在本地 Skill 中提供。依赖活动触发任务、真实聊天消息或 ChatLuna 工作区的工具仍需要对应运行上下文。
+Skill 正文从 Koishi 工作目录下的 `./data/chatluna/skills/<目录>/SKILL.md` 读取。ChatLuna Agent 负责发现 Skill 并提供权限配置。客户端可通过 `skills` 指定名称或用空名单关闭读取。附件需在 `skillFiles` 中单独授权。
+
+如果要保留多台上游 MCP Server 的同名工具，请把 `chatluna-agent` 的入站模式设为 `catalog`。入站 `eager` 模式下，ChatLuna 的注册表每个工具名只保存一个实现，导出插件只能看到其中仍在注册的实例。依赖活动触发任务、真实聊天消息或 ChatLuna 工作区的工具仍需要对应运行上下文。
 
 ## 开发
 

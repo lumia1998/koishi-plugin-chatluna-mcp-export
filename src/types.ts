@@ -128,7 +128,6 @@ export interface Runtime {
         }
         skills: {
             listSkills(): Skill[]
-            getSkillContent(id: string): Promise<{ content: string } | undefined>
         }
         mcp: {
             listTools(): { name: string; enabled: boolean }[]
@@ -145,4 +144,4 @@ export interface Runtime {
     }
 }
 
-export type ExportContext = Context & Runtime
+export type ExportContext = Context & Runtime & { baseDir?: string }

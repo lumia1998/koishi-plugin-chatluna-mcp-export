@@ -34,12 +34,24 @@ class WebSearch extends Tool {
 test('Koishi plugin serves MCP SDK clients with per-client scope across all endpoints', async (t) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'chatluna-mcp-export-'))
     t.after(() => fs.rm(root, { recursive: true, force: true }))
-    await fs.mkdir(path.join(root, 'references'))
-    await fs.writeFile(path.join(root, 'references', 'approved.md'), 'reference body')
-    await fs.writeFile(path.join(root, 'references', 'private.md'), 'not authorized')
+    const skillRoot = path.join(root, 'data', 'chatluna', 'skills')
+    const guideDir = path.join(skillRoot, 'guide')
+    const disabledDir = path.join(skillRoot, 'disabled')
+    const outsideDir = path.join(root, 'data', 'chatluna', 'skills-private', 'outside')
+    const linkedDir = path.join(skillRoot, 'linked')
+    await fs.mkdir(path.join(guideDir, 'references'), { recursive: true })
+    await fs.mkdir(disabledDir)
+    await fs.mkdir(outsideDir, { recursive: true })
+    await fs.writeFile(path.join(guideDir, 'SKILL.md'), '# Approved guide')
+    await fs.writeFile(path.join(disabledDir, 'SKILL.md'), '# Disabled guide')
+    await fs.writeFile(path.join(outsideDir, 'SKILL.md'), '# Outside the skill directory')
+    await fs.symlink(outsideDir, linkedDir, 'junction')
+    await fs.writeFile(path.join(guideDir, 'references', 'approved.md'), 'reference body')
+    await fs.writeFile(path.join(guideDir, 'references', 'private.md'), 'not authorized')
 
     const port = await freePort()
     const app = new App()
+    app.baseDir = root
     const serverFork = app.plugin(koishiServer, { host: '127.0.0.1', port })
     app.server.get('/fixture', (http) => { http.body = 'Koishi route' })
     const platform = new PlatformService(app)
@@ -106,7 +118,7 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     for (const implementation of gateways.values()) enable(implementation)
 
     const guide = {
-        id: 'guide-id', name: 'guide', description: 'Documentation guide', dir: root,
+        id: 'guide-id', name: 'guide', description: 'Documentation guide', dir: guideDir,
         mode: 'description', state: 'ready', available: true, implicitInvocation: true,
         enabled: true, main: true, chatlunaEnabled: true, characterEnabled: false, authority: 0
     }
@@ -119,8 +131,12 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
                 : item.characterEnabled && (!item.characterGroupIds || item.characterGroupIds.includes(session.guildId))
         },
         skills: {
-            listSkills: () => [guide],
-            getSkillContent: async () => ({ content: '# Approved guide' })
+            listSkills: () => [
+                guide,
+                { ...guide, id: 'disabled-id', name: 'disabled', dir: disabledDir, enabled: false },
+                { ...guide, id: 'outside-id', name: 'outside', dir: outsideDir },
+                { ...guide, id: 'linked-id', name: 'linked', dir: linkedDir }
+            ]
         },
         mcp: {
             listTools: () => [{ name: 'docs_search', enabled: true }, { name: 'docs_search', enabled: true }],
@@ -179,8 +195,9 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
         port: 3817,
         advanced: {
             clients: [
-                { id: 'main', token: mainToken, tools: ['*'], skills: ['guide'], skillFiles: ['guide/references/approved.md'] },
-                { id: 'character', token: characterToken, source: 'character', mode: 'direct', binding, tools: ['tool:group_documentation', 'tool:web_search'] },
+                { id: 'main', token: mainToken, mode: 'catalog', tools: ['*'], skillFiles: ['guide/references/approved.md'] },
+                { id: 'character', token: characterToken, source: 'character', mode: 'direct', binding,
+                    tools: ['tool:group_documentation', 'tool:web_search'], skills: [] },
                 { id: 'blocked-group', token: blockedToken, source: 'character', tools: ['tool:group_documentation'], binding: { ...binding, guildId: 'other-group' } }
             ]
         }
@@ -213,9 +230,17 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     const group = await connect(characterToken)
     const blocked = await connect(blockedToken)
     const call = (client, name, args) => client.callTool({ name: 'chatluna_' + name, arguments: args })
-    assert.deepEqual((await main.listTools()).tools.map(({ name }) => name), [
+    const mainTools = (await main.listTools()).tools
+    assert.deepEqual(mainTools.filter(({ title }) => !title).map(({ name }) => name), [
         'chatluna_search', 'chatluna_describe', 'chatluna_invoke', 'chatluna_read_skill_file'
     ])
+    assert.deepEqual(mainTools.flatMap(({ title }) => title ? [title] : []).sort(), [
+        'docs_search', 'docs_search', 'sessionless_query', 'web_search'
+    ])
+    const webSearch = mainTools.find(({ title }) => title === 'web_search')
+    assert.equal((await main.callTool({ name: webSearch.name, arguments: { input: 'koishi' } })).content[0].text,
+        'koishi:chatluna:standalone')
+    assert.deepEqual((await basic.listTools()).tools.flatMap(({ title }) => title ? [title] : []), ['web_search'])
     const firstUse = (await call(basic, 'search', {})).structuredContent.results
     assert.deepEqual(firstUse.map(({ id }) => id), ['tool:web_search'])
     const page = (await call(main, 'search', { kind: 'tool', limit: 1 })).structuredContent
@@ -239,6 +264,12 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
 
     enable(lateTool)
     assert.ok((await call(main, 'search', { query: 'late' })).structuredContent.results.some(({ id }) => id === 'tool:late_added'))
+    assert.ok((await main.listTools()).tools.some(({ title }) => title === 'late_added'))
+    const skillResults = (await call(main, 'search', { kind: 'skill' })).structuredContent.results
+    assert.deepEqual(skillResults.map(({ id }) => id), ['skill:guide'])
+    for (const name of ['disabled', 'outside', 'linked']) {
+        assert.equal((await call(main, 'describe', { id: 'skill:' + name })).isError, true)
+    }
     const skill = (await call(main, 'describe', { id: 'skill:guide' })).structuredContent
     assert.equal(skill.markdown, '# Approved guide')
     assert.equal(skill.files.length, 1)
@@ -246,11 +277,16 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     assert.equal((await call(main, 'read_skill_file', { uri: skill.files[0].uri })).content[0].resource.text, 'reference body')
     assert.equal((await call(main, 'read_skill_file', { uri: 'chatluna://skill/guide/references/private.md' })).isError, true)
     assert.equal((await call(group, 'describe', { id: 'skill:guide' })).isError, true)
+    assert.equal((await call(basic, 'describe', { id: 'skill:guide' })).isError, true)
+    await fs.writeFile(path.join(guideDir, 'SKILL.md'), '# Edited guide')
+    assert.equal((await call(main, 'describe', { id: 'skill:guide' })).structuredContent.markdown, '# Edited guide')
 
     const groupTools = (await group.listTools()).tools
     const groupTool = groupTools.find(({ title }) => title === 'group_documentation')
     assert.ok(groupTool)
     assert.equal((await group.callTool({ name: groupTool.name })).content[0].text, 'character only')
+    assert.equal((await blocked.listTools()).tools.some(({ name }) => name === groupTool.name), false)
+    assert.equal((await blocked.callTool({ name: groupTool.name })).isError, true)
     const groupSearch = await call(group, 'invoke', { id: 'tool:web_search', arguments: { input: 'koishi' } })
     assert.equal(groupSearch.content[0].text, 'koishi:character:channel')
     assert.equal((await call(blocked, 'invoke', { id: 'tool:group_documentation' })).isError, true)
@@ -335,7 +371,10 @@ test('the configuration keeps maintenance options out of the default form', () =
     assert.deepEqual(Object.keys(dict).filter((key) => !dict[key].meta.hidden), ['advanced'])
     assert.deepEqual(Object.entries(dict.advanced.dict)
         .filter(([, option]) => !option.meta.hidden).map(([key]) => key), ['clients'])
-    assert.equal(dict.advanced.dict.clients.inner.dict.token.meta.role, 'secret')
+    const token = dict.advanced.dict.clients.inner.dict.token
+    assert.equal(token.meta.role, 'secret')
+    assert.match(token.meta.description, /\[生成随机字符串\]\(https:\/\/www\.jyshare\.com\/front-end\/9111\/\)/)
+    assert.equal(dict.advanced.dict.clients.inner.dict.mode.meta.hidden, true)
     assert.equal(dict.advanced.dict.clients.inner.dict.allowDelegation.meta.hidden, true)
     assert.equal(plugin.Config({}).toolAccess, 'search')
     const settings = plugin.Config({
@@ -354,4 +393,5 @@ test('the configuration keeps maintenance options out of the default form', () =
     assert.deepEqual(settings.advanced.skills, ['guide'])
     assert.deepEqual(settings.advanced.skillFiles, ['guide/references/approved.md'])
     assert.equal(settings.advanced.clients[0].binding.guildId, '33333')
+    assert.deepEqual(settings.advanced.clients[0].skills, ['*'])
 })

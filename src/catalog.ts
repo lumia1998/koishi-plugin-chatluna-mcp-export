@@ -14,14 +14,14 @@ import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import { data, PublicError, result } from './output'
 import type {
-    Availability, ClientConfig, ExportContext, RegisteredTool, Skill, Tool, UserSession
+    Availability, ClientConfig, ExportContext, RegisteredTool, Tool, UserSession
 } from './types'
 
 type InputSchema = McpTool['inputSchema']
 type Entry =
     | { id: string; kind: 'tool'; name: string; description: string; registry: RegisteredTool }
     | { id: string; kind: 'tool'; name: string; description: string; upstream: string; probe?: boolean }
-    | { id: string; kind: 'skill'; name: string; description: string; skill: Skill }
+    | { id: string; kind: 'skill'; name: string; description: string; dir: string }
 
 const search = z.object({
     kind: z.enum(['tool', 'skill']).optional(),
@@ -96,6 +96,31 @@ function directName(id: string) {
 
 function resourceUri(name: string, file: string) {
     return 'chatluna://skill/' + encodeURIComponent(name) + '/' + file.split('/').map(encodeURIComponent).join('/')
+}
+
+function insideDirectory(root: string, target: string) {
+    const path = relative(root, target)
+    return !!path && path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path)
+}
+
+async function resolveSkillPath(root: string, name: string) {
+    const target = await realpath(resolve(root, name)).catch(() => undefined)
+    if (target && insideDirectory(root, target)) return target
+}
+
+async function readSkillFile(dir: string, name: string) {
+    const target = await resolveSkillPath(dir, name)
+    if (!target) return
+    const handle = await open(target, 'r')
+    try {
+        const info = await handle.stat()
+        if (!info.isFile() || info.size > maxFileSize) return
+        const buffer = Buffer.alloc(info.size + 1)
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+        if (bytesRead <= info.size) return buffer.subarray(0, bytesRead)
+    } finally {
+        await handle.close()
+    }
 }
 
 export class Catalog {
@@ -219,13 +244,20 @@ export class Catalog {
                 }
             }
         }
-        if (kind !== 'tool') {
-            for (const skill of agent?.skills.listSkills() ?? []) {
-                if (!(this.client.skills ?? []).some((value) => value === '*' || value === skill.name) ||
-                    skill.shadowedBy || !skill.available || skill.state !== 'ready' ||
-                    skill.mode === 'off' || !skill.implicitInvocation || !this.allowed(skill, session)) continue
-                entries.push({ id: 'skill:' + skill.name, kind: 'skill', name: skill.name, description: skill.description, skill })
-            }
+        const skillNames = this.client.skills ?? ['*']
+        if (kind === 'tool' || !skillNames.length || !agent) return entries
+
+        const skillRoot = resolve(this.ctx.baseDir ?? process.cwd(), 'data', 'chatluna', 'skills')
+        const realRoot = await realpath(skillRoot).catch(() => undefined)
+        if (!realRoot) return entries
+        for (const skill of agent.skills.listSkills()) {
+            if (!skillNames.includes('*') && !skillNames.includes(skill.name)) continue
+            if (skill.remote || !insideDirectory(skillRoot, skill.dir) ||
+                skill.shadowedBy || !skill.available || skill.state !== 'ready' ||
+                skill.mode === 'off' || !skill.implicitInvocation || !this.allowed(skill, session)) continue
+            const dir = await resolveSkillPath(realRoot, relative(skillRoot, skill.dir))
+            if (!dir || !await resolveSkillPath(dir, 'SKILL.md')) continue
+            entries.push({ id: 'skill:' + skill.name, kind: 'skill', name: skill.name, description: skill.description, dir })
         }
         return entries
     }
@@ -327,10 +359,10 @@ export class Catalog {
     async describe(id: string, signal: AbortSignal) {
         const entry = await this.entry(id)
         if (entry.kind === 'tool') return data({ id, kind: entry.kind, ...(await this.toolDescription(entry, signal)) })
-        const skill = await this.ctx.chatluna_agent?.skills.getSkillContent(entry.skill.id)
-        if (!skill) throw new PublicError('Skill unavailable.')
+        const markdown = (await readSkillFile(entry.dir, 'SKILL.md'))?.toString('utf8')
+        if (!markdown) throw new PublicError('Skill unavailable.')
         return data({
-            id, kind: entry.kind, name: entry.name, markdown: skill.content,
+            id, kind: entry.kind, name: entry.name, markdown,
             files: this.files(entry)
         })
     }
@@ -351,8 +383,7 @@ export class Catalog {
         throw new PublicError('Tool unavailable.')
     }
 
-    async direct(signal: AbortSignal) {
-        if (this.client.mode !== 'direct') return []
+    async listTools(signal: AbortSignal) {
         const entries = await this.entries('tool')
         const tools: McpTool[] = []
         for (const entry of entries) {
@@ -372,15 +403,13 @@ export class Catalog {
         return tools
     }
 
-    async invokeDirect(name: string, args: Record<string, unknown>, signal: AbortSignal) {
-        if (this.client.mode !== 'direct') throw new PublicError('Tool unavailable.')
+    async invokeNamedTool(name: string, args: Record<string, unknown>, signal: AbortSignal) {
         const entry = (await this.entries('tool')).find((entry) => directName(entry.id) === name)
         if (!entry) throw new PublicError('Tool unavailable.')
         return this.invoke(entry.id, args, signal)
     }
 
     private files(entry: Extract<Entry, { kind: 'skill' }>) {
-        if (entry.skill.remote) return []
         const prefix = entry.name + '/'
         return (this.client.skillFiles ?? [])
             .filter((value) => value.startsWith(prefix))
@@ -400,26 +429,13 @@ export class Catalog {
             if (entry.kind !== 'skill') continue
             const file = this.files(entry).find((item) => item.uri === uri)
             if (!file) continue
-            const root = await realpath(entry.skill.dir)
-            const target = await realpath(resolve(root, file.name))
-            const path = relative(root, target)
-            if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) break
-            const handle = await open(target, 'r')
+            const body = await readSkillFile(entry.dir, file.name)
+            if (!body) break
             try {
-                const info = await handle.stat()
-                if (!info.isFile() || info.size > maxFileSize) break
-                const buffer = Buffer.alloc(info.size + 1)
-                const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-                if (bytesRead > info.size) break
-                const body = buffer.subarray(0, bytesRead)
-                try {
-                    const text = new TextDecoder('utf-8', { fatal: true }).decode(body)
-                    if (!text.includes('\0')) return { uri, mimeType: 'text/plain', text }
-                } catch {}
-                return { uri, mimeType: 'application/octet-stream', blob: body.toString('base64') }
-            } finally {
-                await handle.close()
-            }
+                const text = new TextDecoder('utf-8', { fatal: true }).decode(body)
+                if (!text.includes('\0')) return { uri, mimeType: 'text/plain', text }
+            } catch {}
+            return { uri, mimeType: 'application/octet-stream', blob: body.toString('base64') }
         }
         throw new PublicError('Skill file unavailable.')
     }
@@ -436,7 +452,7 @@ export function addHandlers(server: Server, catalog: Catalog, timeout: number) {
         request, AbortSignal.timeout(timeout), ...(catalog.signal ? [catalog.signal] : [])
     ])
     server.setRequestHandler(ListToolsRequestSchema, async (_req, extra) => {
-        return { tools: [...helpers, ...await catalog.direct(signal(extra.signal))] }
+        return { tools: [...helpers, ...await catalog.listTools(signal(extra.signal))] }
     })
     server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: await catalog.resources() }))
     server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }))
@@ -468,7 +484,7 @@ export function addHandlers(server: Server, catalog: Catalog, timeout: number) {
                     }
                 }
                 default:
-                    return await catalog.invokeDirect(req.params.name, args, abort)
+                    return await catalog.invokeNamedTool(req.params.name, args, abort)
             }
         } catch (error) {
             const text = error instanceof PublicError ? error.message :
