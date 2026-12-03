@@ -1,6 +1,6 @@
 {
   "name": "koishi-plugin-chatluna-mcp-export",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Expose ChatLuna tools and skills over MCP",
   "main": "lib/index.js",
   "scripts": {

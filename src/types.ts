@@ -26,6 +26,7 @@ export interface ClientConfig {
 export interface Config {
     token?: string
     toolAccess?: 'search' | 'all'
+    qq?: { bot?: string; user?: string; group?: string }
     advanced?: {
         path?: string
         timeoutMs?: number
@@ -100,7 +101,7 @@ export interface Runtime {
         platform: {
             getToolRegistry(): Record<string, RegisteredTool>
             getTool(name: string): {
-                authorization?: (session: UserSession) => boolean
+                authorization?: (session: UserSession | undefined) => boolean
                 createTool(params: { embeddings: unknown }): Tool
             }
         }

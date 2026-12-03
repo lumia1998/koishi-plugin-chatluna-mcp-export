@@ -173,7 +173,14 @@ export class Catalog {
                 }
                 if (!this.allowed(availability, session)) continue
                 const { authorization } = platform.getTool(entry.name)
-                if (authorization && (!session || !authorization(session))) continue
+                if (authorization) {
+                    try {
+                        if (authorization(session) !== true) continue
+                    } catch {
+                        // A tool may assume a real Koishi session. Deny that tool without hiding the rest.
+                        continue
+                    }
+                }
                 entries.push({ id, kind: 'tool', name: entry.name, description: entry.description ?? '', registry: entry })
             }
 

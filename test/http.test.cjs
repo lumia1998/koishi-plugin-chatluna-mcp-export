@@ -44,9 +44,9 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     app.server.get('/fixture', (http) => { http.body = 'Koishi route' })
     const platform = new PlatformService(app)
     const settings = []
-    const enable = (implementation, policy = {}) => {
+    const enable = (implementation, policy = {}, authorization) => {
         const { name, description } = implementation
-        platform.registerTool(name, { description, selector: () => true, createTool: () => implementation })
+        platform.registerTool(name, { description, selector: () => true, createTool: () => implementation, authorization })
         settings.push({
             name, enabled: true, main: true, authority: 0,
             chatlunaEnabled: true, characterEnabled: true, ...policy
@@ -59,6 +59,15 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     enable(tool(async () => 'character only', {
         name: 'group_documentation', description: 'docs', schema: z.object({})
     }), { chatlunaEnabled: false, characterGroupIds: ['allowed-group'] })
+    enable(tool(async () => 'query result', {
+        name: 'sessionless_query', description: 'An authorized standalone query', schema: z.object({})
+    }), {}, () => true)
+    enable(tool(async () => {
+        throw new Error('A session-only tool must never run without its session')
+    }, { name: 'session_only', schema: z.object({}) }), {}, (session) => !!session)
+    enable(tool(async () => {
+        throw new Error('A tool that cannot determine its authorization must never run')
+    }, { name: 'strict_session', schema: z.object({}) }), {}, (session) => session.platform === 'fixture')
     const lateTool = tool(async () => ({
         result: { recordCount: 2 }
     }), { name: 'late_added', description: 'late capability', schema: z.object({}) })
@@ -121,16 +130,37 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
             })
         }
     })
-    app.set('database', { getUser: async () => ({ id: 42, authority: 1 }) })
+    app.set('database', {
+        getUser: async (platform, userId) => {
+            if (platform === 'onebot') {
+                if (userId === '22222') return { id: 42, authority: 5 }
+                if (userId !== '55555') return
+            }
+            return { id: 42, authority: 1 }
+        }
+    })
+    const sentMessages = []
     const bot = {
         platform: 'fixture', selfId: 'bot',
+        sendMessage: async (...args) => { sentMessages.push(args); return [] },
         session: (event) => ({
             ...event, userId: event.user.id, channelId: event.channel.id,
             guildId: event.guild?.id, isDirect: event.channel.type === 1,
+            send: (message) => bot.sendMessage(event.channel.id, message),
             observeUser: async function () { this.user = { id: 42, authority: 1 } }
         })
     }
-    app.bots.push(bot)
+    let onebotEvent
+    app.bots.push(bot, {
+        platform: 'onebot',
+        selfId: '11111',
+        session(event) {
+            onebotEvent = event
+            const session = bot.session(event)
+            session.observeUser = async () => { session.user = await app.database.getUser('onebot', event.user.id) }
+            return session
+        }
+    })
     const binding = {
         platform: 'fixture', selfId: 'bot', userId: 'user',
         channelId: 'channel', guildId: 'allowed-group', isDirect: false
@@ -192,7 +222,12 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     const next = (await call(main, 'search', { kind: 'tool', limit: 1, offset: page.nextOffset })).structuredContent
     assert.notEqual(page.results[0].id, next.results[0].id)
     const available = (await call(main, 'search', { kind: 'tool', limit: 20 })).structuredContent.results.map(({ id }) => id)
-    assert.deepEqual(available.sort(), ['mcp:other/docs_search', 'mcp:vendor/docs_search', 'tool:web_search'])
+    assert.deepEqual(available.sort(), [
+        'mcp:other/docs_search', 'mcp:vendor/docs_search', 'tool:sessionless_query', 'tool:web_search'
+    ])
+    assert.equal((await call(main, 'invoke', { id: 'tool:sessionless_query' })).content[0].text, 'query result')
+    assert.equal((await call(main, 'describe', { id: 'tool:session_only' })).isError, true)
+    assert.equal((await call(main, 'describe', { id: 'tool:strict_session' })).isError, true)
     assert.equal((await call(main, 'describe', { id: 'tool:web_search' })).structuredContent.inputSchema.properties.input.type, 'string')
     const answer = await call(main, 'invoke', { id: 'tool:web_search', arguments: { input: 'koishi' } })
     assert.equal(answer.content[0].text, 'koishi:chatluna:standalone')
@@ -235,6 +270,60 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     assert.equal(existing.content[0].text, 'koishi:chatluna:standalone')
     legacy.dispose()
 
+    const qq = { bot: '11111', user: '22222' }
+    const options = { token: basicToken, toolAccess: 'all' }
+    const qqPrivate = app.plugin(plugin, { ...options, qq })
+    const privateClient = await connect(basicToken)
+    const privateAnswer = await call(privateClient, 'invoke', { id: 'tool:web_search', arguments: { input: 'koishi' } })
+    assert.equal(privateAnswer.content[0].text, 'koishi:chatluna:private:22222')
+    assert.equal(onebotEvent.channel.type, 1)
+    assert.equal(onebotEvent.guild, undefined)
+    assert.equal((await call(privateClient, 'describe', { id: 'tool:restricted' })).isError, undefined)
+    qqPrivate.dispose()
+
+    const qqGroup = app.plugin(plugin, { ...options, qq: { ...qq, group: '33333' } })
+    const groupClient = await connect(basicToken)
+    const groupAnswer = await call(groupClient, 'invoke', { id: 'tool:web_search', arguments: { input: 'koishi' } })
+    assert.equal(groupAnswer.content[0].text, 'koishi:chatluna:33333')
+    assert.equal(onebotEvent.channel.type, 0)
+    assert.equal(onebotEvent.guild.id, '33333')
+    qqGroup.dispose()
+
+    const qqUnknown = app.plugin(plugin, { ...options, qq: { ...qq, user: '44444' } })
+    const unknownClient = await connect(basicToken)
+    assert.equal((await call(unknownClient, 'search', {})).isError, true)
+    qqUnknown.dispose()
+
+    enable(tool(async (_input, config) => {
+        const { session, agentContext } = config.configurable
+        assert.equal(session.user.authority, 5)
+        assert.equal(session.isDirect, false)
+        assert.equal(agentContext.userId, '22222')
+        assert.equal(agentContext.channelId, '33333')
+        assert.equal(agentContext.guildId, '33333')
+        assert.equal(agentContext.conversationId, 'existing-conversation')
+        return 'MCP reply'
+    }, { name: 'group_query', schema: z.object({}) }), { authority: 5 }, (session) => session?.guildId === '33333')
+
+    const groupBinding = {
+        platform: 'onebot', selfId: '11111', userId: '22222', channelId: '33333',
+        guildId: '33333', isDirect: false, conversationId: 'existing-conversation'
+    }
+    const silent = app.plugin(plugin, { advanced: { clients: [
+        { id: 'admin', token: basicToken, tools: ['*'], binding: groupBinding },
+        { id: 'user', token: mainToken, tools: ['*'], binding: { ...groupBinding, userId: '55555' } },
+        { id: 'private', token: characterToken, tools: ['*'],
+            binding: { ...groupBinding, channelId: 'private:22222', guildId: undefined, isDirect: true } }
+    ] } })
+    const admin = await connect(basicToken)
+    const user = await connect(mainToken)
+    const privateAgent = await connect(characterToken)
+    assert.equal((await call(admin, 'invoke', { id: 'tool:group_query' })).content[0].text, 'MCP reply')
+    assert.equal((await call(user, 'invoke', { id: 'tool:group_query' })).isError, true)
+    assert.equal((await call(privateAgent, 'invoke', { id: 'tool:group_query' })).isError, true)
+    assert.deepEqual(sentMessages, [])
+    silent.dispose()
+
     app.plugin(plugin, {})
     assert.equal((await fetch(endpoint, {
         method: 'POST', headers: { authorization: 'Bearer ' + mainToken }
@@ -243,8 +332,26 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
 
 test('the configuration keeps maintenance options out of the default form', () => {
     const { dict } = plugin.Config
-    assert.deepEqual(Object.keys(dict).filter((key) => !dict[key].meta.hidden), ['token', 'toolAccess', 'advanced'])
-    assert.equal(dict.advanced.meta.collapse, true)
-    assert.equal(dict.token.meta.role, 'secret')
+    assert.deepEqual(Object.keys(dict).filter((key) => !dict[key].meta.hidden), ['advanced'])
+    assert.deepEqual(Object.entries(dict.advanced.dict)
+        .filter(([, option]) => !option.meta.hidden).map(([key]) => key), ['clients'])
+    assert.equal(dict.advanced.dict.clients.inner.dict.token.meta.role, 'secret')
+    assert.equal(dict.advanced.dict.clients.inner.dict.allowDelegation.meta.hidden, true)
     assert.equal(plugin.Config({}).toolAccess, 'search')
+    const settings = plugin.Config({
+        advanced: {
+            path: '/custom-mcp',
+            tools: ['tool:web_search'],
+            skills: ['guide'],
+            skillFiles: ['guide/references/approved.md'],
+            clients: [{ id: 'saved-client', token: 'k'.repeat(40), source: 'character',
+                binding: { platform: 'onebot', selfId: '11111', userId: '22222', channelId: '33333',
+                    guildId: '33333', isDirect: false }, tools: ['tool:web_search'] }]
+        }
+    })
+    assert.equal(settings.advanced.path, '/custom-mcp')
+    assert.deepEqual(settings.advanced.tools, ['tool:web_search'])
+    assert.deepEqual(settings.advanced.skills, ['guide'])
+    assert.deepEqual(settings.advanced.skillFiles, ['guide/references/approved.md'])
+    assert.equal(settings.advanced.clients[0].binding.guildId, '33333')
 })

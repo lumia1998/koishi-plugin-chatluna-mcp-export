@@ -6,8 +6,8 @@
 
 在运行 Node.js 20.3+ 和 Koishi 4.18+ 的应用中安装插件。Koishi 需要启用服务器服务，控制台部署通常已经启用。使用本地构建时，在 Koishi 应用目录安装生成的 `.tgz` 文件。
 
-1. 在插件设置里填入一个至少 32 字符的随机访问令牌。
-2. 工具范围默认是「仅网页搜索」。已启用 ChatLuna 搜索服务时，可以直接用来测试。需要开放更多工具时，选择「按 ChatLuna 权限开放工具」。
+1. 在插件设置的「客户端」里添加一项，填写标识和至少 32 字符的随机访问令牌。
+2. 在这个客户端的工具名单里填写要授权的工具。已安装 ChatLuna 搜索服务时，可以用 `tool:web_search` 测试。`*` 表示开放这个客户端能通过 ChatLuna 权限检查的工具。
 3. 在 MCP 客户端填入 Koishi 地址加 `/mcp`，并发送 `Authorization: Bearer <token>`。Koishi 使用 5140 端口时，地址例如 `http://127.0.0.1:5140/mcp`。从另一台机器访问时，使用那台机器能访问的 Koishi 地址。
 
 生成令牌可以用以下命令。
@@ -21,37 +21,23 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 ```yaml
 plugins:
   chatluna-mcp-export:
-    token: REPLACE_WITH_A_GENERATED_TOKEN
-```
-
-使用 HTTPS 反代时，使用现有 Koishi 的反代地址，并确保 `/mcp` 也转发给 Koishi。MCP 入口面向非浏览器客户端，拒绝带 `Origin` 的请求。更换令牌并重载插件即可撤销旧凭据。
-
-### 高级设置
-
-只有要限定工具名单、开放 Skill、自定义路径或区分多个 Agent 时，才需要展开高级设置。示例为主令牌显式授权两个工具和一个 Skill，并为另一个 Agent 配置独立令牌。
-
-```yaml
-plugins:
-  chatluna-mcp-export:
-    token: REPLACE_WITH_A_GENERATED_TOKEN
     advanced:
-      tools:
-        - tool:web_search
-        - mcp:knowledge/search
-      skills:
-        - research-guide
-      skillFiles:
-        - research-guide/references/checklist.md
       clients:
-        - id: docs-agent
-          token: REPLACE_WITH_ANOTHER_GENERATED_TOKEN
+        - id: research
+          token: REPLACE_WITH_A_GENERATED_TOKEN
           tools:
             - tool:web_search
 ```
 
-`advanced.tools` 填了名单时，主令牌使用该名单。`advanced.clients` 中的每个客户端使用自己填写的权限。高级设置也可调整 `path` 和 `timeoutMs`。
+使用 HTTPS 反代时，使用现有 Koishi 的反代地址，并确保 `/mcp` 也转发给 Koishi。MCP 入口面向非浏览器客户端，拒绝带 `Origin` 的请求。更换令牌并重载插件即可撤销旧凭据。
 
-从 0.1.0 升级时，已有的 `clients`、`path` 和 `timeoutMs` 会继续生效。连接地址换成 Koishi 的端口。旧的 `host`、`port`、`model` 和 `embeddings` 可以从配置中删去。
+### 静默执行
+
+MCP 工具的返回值只交给调用方，插件不会把它转发到 QQ。已经绑定私聊或群聊的客户端仍使用该会话及账号权限，包括工具的私聊、群聊限制。未绑定账号的客户端使用等级 0。工具主动发送的文件、消息或其他操作仍按工具本身的逻辑执行。
+
+### 旧配置
+
+已经设置的客户端仍在控制台的「客户端」里。旧版顶层令牌及其工具范围、旧版 QQ 绑定、共享工具和 Skill 名单、附件、路径和超时均按原来的配置生效，可在 `koishi.yml` 中维护。
 
 ## 会话和权限
 
@@ -60,12 +46,12 @@ plugins:
 | `source: chatluna`（默认） | 工具必须启用并允许主 Agent 和 ChatLuna 主插件使用。 |
 | `source: character` | 必须配置绑定。工具必须启用并允许主 Agent 和伪装插件使用，然后按绑定会话应用伪装插件的私聊或群聊开关与名单。 |
 | `tools` 和 `skills` | 每个客户端独立授权。搜索、详情、附件和调用都使用同一授权。空名单允许零项，`*` 表示允许该类所有通过 ChatLuna 权限检查的条目。 |
-| `binding` | 绑定由管理员提供。服务端从 Koishi 数据库读取对应账号，使用其实际权限等级。未绑定时权限等级为 0，运行上下文使用按凭据隔离的会话 ID。 |
+| `binding` | 绑定由管理员提供。服务端从 Koishi 数据库读取对应账号，使用其实际权限等级。绑定时填写机器人、用户和私聊或群聊频道。 |
 | `allowDelegation` | 单独允许任务或触发器时启用，同时要求绑定账号和显式列出 `tool:task` 或 `tool:trigger`。它们能按 ChatLuna 的规则委托工作或触发后续操作。 |
 
 外部 Agent 的 token 只用于此 MCP 端点。Koishi Console 的登录流程和管理权限继续独立生效。词句选择器依赖原聊天历史，MCP 使用上述明确的权限规则。需要模型或向量服务的工具直接沿用 ChatLuna 的默认配置。
 
-绑定示例。`conversationId` 可选，只在希望工具访问一个已知 ChatLuna 会话时配置。群聊可传 `guildId`。一个凭据绑定一个固定会话目标。
+下例是 `advanced.clients` 里的完整会话绑定。`conversationId` 可选，只在希望工具访问一个已知 ChatLuna 会话时配置。群聊可传 `guildId`。一个凭据绑定一个固定会话目标。
 
 ```yaml
 source: character
@@ -98,4 +84,4 @@ npm ci
 npm test
 ```
 
-测试通过实际 Koishi HTTP 服务在同一端口访问普通路由和 MCP，并验证旧配置、插件卸载、MCP 目录、工具调用与权限。ChatLuna 工具注册表使用已发布的实现，模型、会话身份、Skill 和上游 MCP 连接使用测试数据。
+测试通过实际 Koishi HTTP 服务访问 MCP，并验证旧配置、目录、工具调用以及绑定会话时的权限和静默回复。ChatLuna 工具注册表使用已发布的实现，模型、会话身份、Skill 和上游 MCP 连接使用测试数据。

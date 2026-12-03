@@ -39,13 +39,27 @@ export function apply(ctx: Context, config: Config) {
     }
 
     const profiles = [...(advanced?.clients?.length ? advanced.clients : config.clients ?? [])]
+    const { bot, user, group } = config.qq ?? {}
+    const hasBinding = !!(bot || user || group)
+    if (hasBinding && (!config.token || !bot || !user)) {
+        throw new Error('绑定 QQ 时，请填写访问令牌、机器人 QQ 号和使用者 QQ 号。')
+    }
+
     if (config.token) {
         const tools = advanced?.tools?.length
             ? advanced.tools
             : config.toolAccess === 'all' ? ['*'] : ['tool:web_search']
         profiles.push({
             id: 'default', token: config.token, tools,
-            skills: advanced?.skills, skillFiles: advanced?.skillFiles
+            skills: advanced?.skills, skillFiles: advanced?.skillFiles,
+            binding: bot && user ? {
+                platform: 'onebot',
+                selfId: bot,
+                userId: user,
+                channelId: group || 'private:' + user,
+                guildId: group || undefined,
+                isDirect: !group
+            } : undefined
         })
     }
 
@@ -109,7 +123,7 @@ export function apply(ctx: Context, config: Config) {
             sessionIdGenerator: undefined,
             enableJsonResponse: true
         })
-        const server = new Server({ name, version: '0.1.1' },
+        const server = new Server({ name, version: '0.1.2' },
             { capabilities: { tools: {}, resources: {} } })
         const catalog = new Catalog(ctx as ExportContext, profile.client)
         const controller = new AbortController()
