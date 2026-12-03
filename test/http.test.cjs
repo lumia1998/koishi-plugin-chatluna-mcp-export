@@ -9,6 +9,7 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js')
 const { Tool, tool } = require('@langchain/core/tools')
 const { App } = require('koishi')
+const koishiServer = require('@koishijs/plugin-server').default
 const { z } = require('zod/v3')
 require('koishi-plugin-chatluna')
 const { PlatformService } = require('koishi-plugin-chatluna/llm-core/platform/service')
@@ -39,6 +40,8 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
 
     const port = await freePort()
     const app = new App()
+    const serverFork = app.plugin(koishiServer, { host: '127.0.0.1', port })
+    app.server.get('/fixture', (http) => { http.body = 'Koishi route' })
     const platform = new PlatformService(app)
     const settings = []
     const enable = (implementation, policy = {}) => {
@@ -61,8 +64,15 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     }), { name: 'late_added', description: 'late capability', schema: z.object({}) })
 
     const llm = {
-        createEmbeddings: async () => ({ value: {} }),
-        createChatModel: async () => ({ value: {} }),
+        currentConfig: { defaultModel: 'fixture/chat', defaultEmbeddings: 'fixture/vector' },
+        createEmbeddings: async (name) => {
+            assert.equal(name, 'fixture/vector')
+            return { value: {} }
+        },
+        createChatModel: async (name) => {
+            assert.equal(name, 'fixture/chat')
+            return { value: {} }
+        },
         platform
     }
 
@@ -128,17 +138,27 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     const mainToken = 'a'.repeat(40)
     const characterToken = 'b'.repeat(40)
     const blockedToken = 'c'.repeat(40)
-    t.after(() => app.stop())
-    app.plugin(plugin, {
-        port,
-        clients: [
-            { id: 'main', token: mainToken, tools: ['*'], skills: ['guide'], skillFiles: ['guide/references/approved.md'] },
-            { id: 'character', token: characterToken, source: 'character', mode: 'direct', binding, tools: ['tool:group_documentation', 'tool:web_search'] },
-            { id: 'blocked-group', token: blockedToken, source: 'character', tools: ['tool:group_documentation'], binding: { ...binding, guildId: 'other-group' } }
-        ]
+    const basicToken = 'd'.repeat(40)
+    t.after(async () => {
+        serverFork.dispose()
+        await app.stop()
+    })
+    const exporter = app.plugin(plugin, {
+        token: basicToken,
+        host: '192.0.2.1',
+        port: 3817,
+        advanced: {
+            clients: [
+                { id: 'main', token: mainToken, tools: ['*'], skills: ['guide'], skillFiles: ['guide/references/approved.md'] },
+                { id: 'character', token: characterToken, source: 'character', mode: 'direct', binding, tools: ['tool:group_documentation', 'tool:web_search'] },
+                { id: 'blocked-group', token: blockedToken, source: 'character', tools: ['tool:group_documentation'], binding: { ...binding, guildId: 'other-group' } }
+            ]
+        }
     })
     await app.start()
+    if (!app.server._http.listening) await once(app.server._http, 'listening')
     const endpoint = new URL('http://127.0.0.1:' + port + '/mcp')
+    assert.equal(await (await fetch(new URL('/fixture', endpoint))).text(), 'Koishi route')
     assert.equal((await fetch(endpoint, { method: 'POST' })).status, 401)
     assert.equal((await fetch(endpoint, { headers: { origin: 'https://example.test' } })).status, 403)
     const oversized = await fetch(endpoint, {
@@ -148,9 +168,9 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     })
     assert.equal(oversized.status, 413)
 
-    async function connect(token) {
+    async function connect(token, url = endpoint) {
         const client = new Client({ name: 'test', version: '1' })
-        const transport = new StreamableHTTPClientTransport(endpoint, {
+        const transport = new StreamableHTTPClientTransport(url, {
             requestInit: { headers: { authorization: 'Bearer ' + token } }
         })
         await client.connect(transport)
@@ -159,12 +179,15 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     }
 
     const main = await connect(mainToken)
+    const basic = await connect(basicToken)
     const group = await connect(characterToken)
     const blocked = await connect(blockedToken)
     const call = (client, name, args) => client.callTool({ name: 'chatluna_' + name, arguments: args })
     assert.deepEqual((await main.listTools()).tools.map(({ name }) => name), [
         'chatluna_search', 'chatluna_describe', 'chatluna_invoke', 'chatluna_read_skill_file'
     ])
+    const firstUse = (await call(basic, 'search', {})).structuredContent.results
+    assert.deepEqual(firstUse.map(({ id }) => id), ['tool:web_search'])
     const page = (await call(main, 'search', { kind: 'tool', limit: 1 })).structuredContent
     const next = (await call(main, 'search', { kind: 'tool', limit: 1, offset: page.nextOffset })).structuredContent
     assert.notEqual(page.results[0].id, next.results[0].id)
@@ -197,4 +220,31 @@ test('Koishi plugin serves MCP SDK clients with per-client scope across all endp
     assert.equal(groupSearch.content[0].text, 'koishi:character:channel')
     assert.equal((await call(blocked, 'invoke', { id: 'tool:group_documentation' })).isError, true)
     assert.equal((await call(group, 'invoke', { id: 'tool:web_search', source: 'chatluna', arguments: { input: 'koishi' } })).isError, true)
+
+    exporter.dispose()
+    assert.equal((await fetch(endpoint, { method: 'POST' })).status, 404)
+    assert.equal(await (await fetch(new URL('/fixture', endpoint))).text(), 'Koishi route')
+
+    const legacy = app.plugin(plugin, {
+        host: '192.0.2.1', port: 3817,
+        path: '/existing-mcp', model: 'old-model', embeddings: 'old-embeddings',
+        clients: [{ id: 'legacy', token: mainToken, tools: ['tool:web_search'] }]
+    })
+    const oldClient = await connect(mainToken, new URL('/existing-mcp', endpoint))
+    const existing = await call(oldClient, 'invoke', { id: 'tool:web_search', arguments: { input: 'koishi' } })
+    assert.equal(existing.content[0].text, 'koishi:chatluna:standalone')
+    legacy.dispose()
+
+    app.plugin(plugin, {})
+    assert.equal((await fetch(endpoint, {
+        method: 'POST', headers: { authorization: 'Bearer ' + mainToken }
+    })).status, 401)
+})
+
+test('the configuration keeps maintenance options out of the default form', () => {
+    const { dict } = plugin.Config
+    assert.deepEqual(Object.keys(dict).filter((key) => !dict[key].meta.hidden), ['token', 'toolAccess', 'advanced'])
+    assert.equal(dict.advanced.meta.collapse, true)
+    assert.equal(dict.token.meta.role, 'secret')
+    assert.equal(plugin.Config({}).toolAccess, 'search')
 })

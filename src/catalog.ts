@@ -14,7 +14,7 @@ import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import { data, PublicError, result } from './output'
 import type {
-    Availability, ClientConfig, Config, ExportContext, RegisteredTool, Skill, Tool, UserSession
+    Availability, ClientConfig, ExportContext, RegisteredTool, Skill, Tool, UserSession
 } from './types'
 
 type InputSchema = McpTool['inputSchema']
@@ -105,7 +105,6 @@ export class Catalog {
 
     constructor(
         private readonly ctx: ExportContext,
-        private readonly config: Config,
         private readonly client: ClientConfig
     ) {}
 
@@ -226,14 +225,14 @@ export class Catalog {
 
     private async createTool(name: string): Promise<Tool> {
         const chatluna = this.ctx.chatluna
-        this.embeddings ??= chatluna.createEmbeddings(this.config.embeddings || chatluna.currentConfig?.defaultEmbeddings || '无')
+        this.embeddings ??= chatluna.createEmbeddings(chatluna.currentConfig?.defaultEmbeddings || '无')
         const embeddings = (await this.embeddings).value
         return chatluna.platform.getTool(name).createTool({ embeddings })
     }
 
     private async call(tool: Tool, args: Record<string, unknown>, signal: AbortSignal, upstream?: string) {
         const session = await this.loadSession()
-        const name = this.config.model || this.ctx.chatluna.currentConfig?.defaultModel
+        const name = this.ctx.chatluna.currentConfig?.defaultModel
         const model = name && name !== '无' ? (await this.ctx.chatluna.createChatModel(name)).value : undefined
         const requestId = randomUUID()
         const toolMask = upstream ? {

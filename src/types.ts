@@ -24,13 +24,19 @@ export interface ClientConfig {
 }
 
 export interface Config {
-    host: string
-    port: number
-    path: string
-    timeoutMs: number
-    model: string
-    embeddings: string
-    clients: ClientConfig[]
+    token?: string
+    toolAccess?: 'search' | 'all'
+    advanced?: {
+        path?: string
+        timeoutMs?: number
+        tools?: string[]
+        skills?: string[]
+        skillFiles?: string[]
+        clients?: ClientConfig[]
+    }
+    path?: string
+    timeoutMs?: number
+    clients?: ClientConfig[]
 }
 
 export type UserSession = Session<User.Field>

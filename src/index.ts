@@ -1,55 +1,26 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { createServer, type IncomingMessage } from 'node:http'
+import type { IncomingMessage } from 'node:http'
+import type {} from '@koishijs/plugin-server' with { "resolution-mode": "require" }
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import { Schema, type Context } from 'koishi'
+import type { Context } from 'koishi'
 import { Catalog, addHandlers } from './catalog'
-import type { ClientConfig, Config as PluginConfig, ExportContext } from './types'
+import type { ClientConfig, Config, ExportContext } from './types'
 
+export { Config } from './config'
 export const name = 'chatluna-mcp-export'
-export const inject = { required: ['chatluna'], optional: ['chatluna_agent', 'database'] }
+export const inject = { required: ['chatluna', 'server'], optional: ['chatluna_agent', 'database'] }
+export const usage = '使用 Koishi 已有的服务器端口。填写访问令牌后，将客户端连到 Koishi 地址下的 /mcp。'
 
-const binding = Schema.object({
-    platform: Schema.string().required(),
-    selfId: Schema.string().required(),
-    userId: Schema.string().required(),
-    channelId: Schema.string().required(),
-    guildId: Schema.string(),
-    isDirect: Schema.boolean().required(),
-    conversationId: Schema.string(),
-    preset: Schema.string()
-})
-
-export type Config = PluginConfig
-
-export const Config: Schema<Config> = Schema.object({
-    host: Schema.string().default('127.0.0.1'),
-    port: Schema.natural().min(1).max(65535).default(3817),
-    path: Schema.string().default('/mcp'),
-    timeoutMs: Schema.natural().min(1000).max(600000).default(60000),
-    model: Schema.string().default(''),
-    embeddings: Schema.string().default(''),
-    clients: Schema.array(Schema.object({
-        id: Schema.string().required(),
-        token: Schema.string().min(32).role('secret').required(),
-        mode: Schema.union(['catalog', 'direct']).default('catalog'),
-        source: Schema.union(['chatluna', 'character']).default('chatluna'),
-        tools: Schema.array(Schema.string()).default([]),
-        skills: Schema.array(Schema.string()).default([]),
-        skillFiles: Schema.array(Schema.string()).default([]),
-        binding: Schema.union([Schema.const(null), binding]).default(null),
-        allowDelegation: Schema.boolean().default(false)
-    })).required()
-})
+const maxBodySize = 1024 * 1024
 
 async function readBody(req: IncomingMessage) {
-    const maxBytes = 1024 * 1024
     const chunks: Buffer[] = []
     let size = 0
-    if (Number(req.headers['content-length']) > maxBytes) return
+    if (Number(req.headers['content-length']) > maxBodySize) return
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
         size += chunk.length
-        if (size > maxBytes) return
+        if (size > maxBodySize) return
         chunks.push(chunk)
     }
     return Buffer.concat(chunks, size).toString('utf8')
@@ -60,21 +31,35 @@ function digest(value: string) {
 }
 
 export function apply(ctx: Context, config: Config) {
+    const advanced = config.advanced
+    const path = advanced?.path || config.path || '/mcp'
+    const timeout = advanced?.timeoutMs ?? config.timeoutMs ?? 60000
+    if (!/^\/(?:[A-Za-z0-9_.~-]+\/)*[A-Za-z0-9_.~-]+$/.test(path)) {
+        throw new Error('请将 MCP 路径设置为 /mcp 这样的绝对路径。')
+    }
+
+    const profiles = [...(advanced?.clients?.length ? advanced.clients : config.clients ?? [])]
+    if (config.token) {
+        const tools = advanced?.tools?.length
+            ? advanced.tools
+            : config.toolAccess === 'all' ? ['*'] : ['tool:web_search']
+        profiles.push({
+            id: 'default', token: config.token, tools,
+            skills: advanced?.skills, skillFiles: advanced?.skillFiles
+        })
+    }
+
     const ids = new Set<string>()
     const tokens = new Set<string>()
-    if (!/^\/(?:[A-Za-z0-9_.~-]+\/)*[A-Za-z0-9_.~-]+$/.test(config.path)) {
-        throw new Error('Set path to an absolute HTTP path such as /mcp.')
-    }
-    if (!config.clients.length) throw new Error('Configure at least one MCP client.')
-    const clients = config.clients.map((client: ClientConfig) => {
+    const clients = profiles.map((client: ClientConfig) => {
         const token = digest(client.token)
         const hex = token.toString('hex')
-        if (!/^[A-Za-z0-9_-]{1,80}$/.test(client.id) || ids.has(client.id) ||
-            !/^[\x21-\x7E]{32,}$/.test(client.token) || tokens.has(hex)) {
-            throw new Error('MCP clients need unique IDs and unique tokens of at least 32 characters.')
+        if (!/^[A-Za-z0-9_-]{1,80}$/.test(client.id) ||
+            ids.has(client.id) || !/^[\x21-\x7E]{32,}$/.test(client.token) || tokens.has(hex)) {
+            throw new Error('请为每个 MCP 客户端填写不同的标识和令牌，令牌须至少 32 个字符。')
         }
         if (client.source === 'character' && !client.binding) {
-            throw new Error('A character MCP client requires an explicit Koishi session binding.')
+            throw new Error('使用伪装插件权限的 MCP 客户端需要绑定 Koishi 会话。')
         }
         ids.add(client.id)
         tokens.add(hex)
@@ -82,77 +67,68 @@ export function apply(ctx: Context, config: Config) {
     })
 
     const logger = ctx.logger(name)
-    const http = createServer({ requestTimeout: config.timeoutMs, maxHeaderSize: 16 * 1024 },
-        async (req, res) => {
-            if (req.url !== config.path) {
-                res.writeHead(404).end()
-                return
-            }
-            // This endpoint is for non-browser MCP clients.
-            if (req.headers.origin !== undefined) {
-                res.writeHead(403).end()
-                return
-            }
-            const auth = /^Bearer ([\x21-\x7E]+)$/i.exec(req.headers.authorization ?? '')
-            const candidate = digest(auth?.[1] ?? '')
-            const profile = clients.find(({ token }) => timingSafeEqual(token, candidate))
-            if (!auth || !profile) {
-                res.writeHead(401, { 'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store' }).end()
-                return
-            }
-            if (req.method !== 'POST') {
-                res.writeHead(405, { Allow: 'POST' }).end()
-                return
-            }
+    const handler: Parameters<Context['server']['all']>[1] = async (http) => {
+        http.respond = false
+        const { req, res } = http
+        res.setHeader('Cache-Control', 'no-store')
+        if (req.headers.origin !== undefined) {
+            res.writeHead(403).end()
+            return
+        }
+        const auth = /^Bearer ([\x21-\x7E]+)$/i.exec(req.headers.authorization ?? '')
+        const candidate = auth && digest(auth[1])
+        const profile = candidate && clients.find(({ token }) => timingSafeEqual(token, candidate))
+        if (!profile) {
+            res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end()
+            return
+        }
+        if (req.method !== 'POST') {
+            res.writeHead(405, { Allow: 'POST' }).end()
+            return
+        }
 
-            let body: unknown
-            try {
-                const text = await readBody(req)
-                if (text === undefined) {
-                    res.writeHead(413, { Connection: 'close' }).end()
-                    return
-                }
-                body = JSON.parse(text)
-                if (body === null) throw new Error('Invalid request')
-            } catch {
-                res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-                    jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON request' }
-                }))
+        let body: unknown
+        try {
+            const request = http.request as typeof http.request & { rawBody?: string }
+            const text = request.rawBody ?? (request.body === undefined
+                ? await readBody(req) : JSON.stringify(request.body))
+            if (text === undefined || Buffer.byteLength(text) > maxBodySize) {
+                res.writeHead(413, { Connection: 'close' }).end()
                 return
             }
+            body = JSON.parse(text)
+            if (body === null) throw new Error('Invalid request')
+        } catch {
+            res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+                jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON request' }
+            }))
+            return
+        }
 
-            const transport = new StreamableHTTPServerTransport({
-                sessionIdGenerator: undefined,
-                enableJsonResponse: true
-            })
-            const server = new Server({ name: 'chatluna-mcp-export', version: '0.1.0' },
-                { capabilities: { tools: {}, resources: {} } })
-            const catalog = new Catalog(ctx as ExportContext, config, profile.client)
-            addHandlers(server, catalog, config.timeoutMs)
-            const controller = new AbortController()
-            res.once('close', () => {
-                controller.abort()
-                void server.close().catch(() => {})
-            })
-            catalog.signal = controller.signal
-            res.setHeader('Cache-Control', 'no-store')
-            try {
-                await server.connect(transport)
-                await transport.handleRequest(req, res, body)
-            } catch {
-                logger.warn('MCP transport request failed for %s', profile.client.id)
-                if (!res.headersSent) res.writeHead(500).end()
-                else if (!res.writableEnded) res.end()
-            }
+        const transport = new StreamableHTTPServerTransport({
+            sessionIdGenerator: undefined,
+            enableJsonResponse: true
         })
-    http.on('error', (error) => logger.error('MCP listener failed: %s', error.message))
-    ctx.on('ready', () => {
-        http.listen(config.port, config.host, () => {
-            logger.info('MCP export listening on %s:%s%s', config.host, config.port, config.path)
+        const server = new Server({ name, version: '0.1.1' },
+            { capabilities: { tools: {}, resources: {} } })
+        const catalog = new Catalog(ctx as ExportContext, profile.client)
+        const controller = new AbortController()
+        res.once('close', () => {
+            controller.abort()
+            void server.close().catch(() => {})
         })
-    })
-    ctx.on('dispose', () => {
-        http.close()
-        http.closeAllConnections()
-    })
+        catalog.signal = controller.signal
+        addHandlers(server, catalog, timeout)
+        try {
+            await server.connect(transport)
+            await transport.handleRequest(req, res, body)
+        } catch {
+            logger.warn('MCP transport request failed for %s', profile.client.id)
+            if (!res.headersSent) res.writeHead(500).end()
+            else if (!res.writableEnded) res.end()
+        }
+    }
+
+    // Keep authentication and the MCP body limit ahead of Koishi's shared body parser.
+    ctx.server.all(path, Object.assign(handler, { [Symbol.for('noParseBody')]: true }))
 }
